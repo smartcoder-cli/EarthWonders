@@ -1,5 +1,7 @@
 # Contributing to EarthWonders
 
+**English** | [简体中文](./CONTRIBUTING.zh-CN.md) | [日本語](./CONTRIBUTING.ja.md)
+
 Thank you for your interest in contributing to **EarthWonders**! Whether you want to add a new 3D procedural landmark, refine an existing architectural model, improve translations, or fix a bug, this guide walks you through our standardized workflow.
 
 > **Landmark Development Guides**: [English](docs/LANDMARK_DEVELOPMENT_GUIDE.md) · [简体中文](docs/LANDMARK_DEVELOPMENT_GUIDE.zh-CN.md) · [日本語](docs/LANDMARK_DEVELOPMENT_GUIDE.ja.md)  
