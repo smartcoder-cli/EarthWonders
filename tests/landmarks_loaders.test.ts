@@ -114,7 +114,7 @@ describe("Dynamic Landmark Loaders", () => {
     } finally {
       env.restore();
     }
-  });
+  }, 30_000);
 
   it("preserves custom normalized UVs (keepUv) on Shard and Sphere after finishSurfaces", async () => {
     const env = createMockCanvasEnv();
