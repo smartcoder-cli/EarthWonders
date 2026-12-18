@@ -489,9 +489,36 @@
           white-space: nowrap;
         }
         .brand-pill small,
-        .preset-bar,
         .status-pill {
           display: none;
+        }
+        .preset-bar {
+          position: fixed;
+          top: 44px;
+          left: max(10px, env(safe-area-inset-left));
+          right: max(10px, env(safe-area-inset-right));
+          display: flex;
+          flex-wrap: nowrap;
+          align-items: center;
+          justify-content: flex-start;
+          gap: 5px;
+          padding: 4px 6px;
+          border-radius: 10px;
+          overflow-x: auto;
+          scrollbar-width: none;
+          -webkit-overflow-scrolling: touch;
+          pointer-events: auto;
+          z-index: 19;
+        }
+        .preset-bar::-webkit-scrollbar {
+          display: none;
+        }
+        .preset-bar .pill-btn {
+          flex: none;
+          padding: 4px 9px;
+          font-size: 11px;
+          white-space: nowrap;
+          touch-action: manipulation;
         }
         .sidebar-toggle-btn {
           display: inline-flex;
@@ -511,10 +538,10 @@
         }
         .sidebar {
           display: none;
-          top: 46px;
+          top: 80px;
           left: max(10px, env(safe-area-inset-left));
           width: min(300px, calc(100vw - 24px));
-          max-height: calc(100vh - 98px);
+          max-height: calc(100vh - 132px);
           padding: 10px;
           gap: 8px;
           z-index: 30;
@@ -523,7 +550,7 @@
           display: flex;
         }
         .drawer-presets {
-          display: flex;
+          display: none;
         }
         .bottom-dock {
           left: max(10px, env(safe-area-inset-left));
