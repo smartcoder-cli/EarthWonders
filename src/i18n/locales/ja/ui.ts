@@ -174,4 +174,10 @@ export const UI_JA: UiMessages = {
   "compare.preset.megastructures": "巨大建築",
   "compare.preset.greatBridges": "世界の長大橋",
   "compare.preset.towersAndIcons": "名塔・象徴建築",
+  "compare.rotateTitle": "横向きにしてください",
+  "compare.rotateDesc": "1:1 実寸ランドマーク比較は横画面での表示をおすすめします。",
+  "compare.panelToggle": "一覧",
+  "compare.presetsLabel": "プリセット",
+  "compare.statusReadyTouch": "{count} 基を 1:1 実寸で配置 · ドラッグ回転 · ピンチ拡大縮小",
+  "compare.statusDefaultTouch": "ドラッグ回転 · ピンチ拡大縮小 · 1:1 メートル基準面",
 };

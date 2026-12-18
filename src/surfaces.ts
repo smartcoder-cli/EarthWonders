@@ -115,6 +115,17 @@ function createFallbackTexture(color = "#bfb8ab"): THREE.Texture {
   return prep(tex);
 }
 
+export function isSharedSurfaceTexture(texture: THREE.Texture, kit: SurfaceKit | null): boolean {
+  if (!kit) return false;
+  for (const key of Object.keys(kit) as (keyof SurfaceKit)[]) {
+    const base = kit[key];
+    if (texture === base) return true;
+    const cached = bumpCache.get(base);
+    if (cached && (texture === cached.n || texture === cached.i)) return true;
+  }
+  return false;
+}
+
 export async function loadSurfaceKit(): Promise<SurfaceKit> {
   const loader = new THREE.TextureLoader();
   const entries = await Promise.all(

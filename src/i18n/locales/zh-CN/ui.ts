@@ -174,4 +174,10 @@ export const UI_ZH_CN: UiMessages = {
   "compare.preset.megastructures": "超级巨构横评",
   "compare.preset.greatBridges": "跨海桥梁之王",
   "compare.preset.towersAndIcons": "高塔与地标",
+  "compare.rotateTitle": "请横屏查看",
+  "compare.rotateDesc": "1:1 地标尺度并排对比需要更宽视野，请将设备旋转至横屏。",
+  "compare.panelToggle": "队列",
+  "compare.presetsLabel": "预设",
+  "compare.statusReadyTouch": "已按 1:1 米制排布 {count} 座地标 · 单指旋转 · 双指缩放",
+  "compare.statusDefaultTouch": "单指旋转 · 双指缩放 · 1:1 米制地平线",
 };

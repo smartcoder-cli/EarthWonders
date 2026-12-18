@@ -2,7 +2,7 @@
 <html lang="en" dir="ltr">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>地标对比 · EarthWonders</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="alternate icon" href="/favicon.ico" />
@@ -35,6 +35,12 @@
       #stage {
         position: fixed;
         inset: 0;
+        touch-action: none;
+      }
+
+      #stage canvas {
+        display: block;
+        touch-action: none;
       }
 
       #overlay-labels {
@@ -346,7 +352,105 @@
         z-index: 18;
       }
 
-      @media (max-width: 900px) {
+      .sidebar-toggle-btn {
+        display: none;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 11px;
+        border-radius: 10px;
+        background: var(--panel);
+        border: 1px solid var(--panel-border);
+        backdrop-filter: blur(14px);
+        color: var(--text);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      .sidebar-toggle-btn[aria-expanded="true"] {
+        background: var(--accent-bg);
+        border-color: var(--accent);
+        color: #fff;
+      }
+
+      .drawer-presets {
+        display: none;
+        flex-direction: column;
+        gap: 6px;
+        padding-bottom: 8px;
+        border-bottom: 1px solid rgba(164, 196, 255, 0.14);
+      }
+
+      .drawer-presets-label {
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      .drawer-preset-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+
+      .drawer-preset-bar .pill-btn {
+        padding: 4px 8px;
+        font-size: 11px;
+      }
+
+      .rotate-overlay {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 60;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: rgba(8, 13, 24, 0.92);
+        backdrop-filter: blur(18px);
+      }
+
+      .rotate-card {
+        width: min(320px, 100%);
+        padding: 26px 22px;
+        border-radius: 18px;
+        background: var(--panel);
+        border: 1px solid var(--panel-border);
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 12px;
+      }
+
+      .rotate-icon {
+        font-size: 38px;
+        line-height: 1;
+      }
+
+      .rotate-title {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 600;
+        color: var(--text);
+      }
+
+      .rotate-desc {
+        margin: 0;
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+
+      .rotate-card .back-link {
+        margin-top: 6px;
+        padding: 9px 18px;
+      }
+
+      /* Narrow-but-tall viewports (e.g. tablet portrait) */
+      @media (max-width: 900px) and (min-height: 541px) {
         .preset-bar {
           display: none;
         }
@@ -356,8 +460,117 @@
           top: auto;
           bottom: 66px;
         }
+        .drawer-presets {
+          display: flex;
+        }
         .status-pill {
           display: none;
+        }
+      }
+
+      /* Compact mobile landscape */
+      @media (orientation: landscape) and (max-height: 540px) {
+        .topbar {
+          top: 8px;
+          left: max(10px, env(safe-area-inset-left));
+          right: max(10px, env(safe-area-inset-right));
+          gap: 8px;
+          flex-wrap: nowrap;
+        }
+        .topbar-left,
+        .topbar-right {
+          flex-wrap: nowrap;
+          gap: 6px;
+        }
+        .brand-pill {
+          padding: 5px 10px;
+          font-size: 12px;
+          border-radius: 10px;
+          white-space: nowrap;
+        }
+        .brand-pill small,
+        .preset-bar,
+        .status-pill {
+          display: none;
+        }
+        .sidebar-toggle-btn {
+          display: inline-flex;
+        }
+        .back-link {
+          padding: 5px 10px;
+          font-size: 11px;
+          border-radius: 10px;
+          white-space: nowrap;
+        }
+        .lang-switcher {
+          padding: 2px;
+        }
+        .lang-btn {
+          padding: 4px 6px;
+          font-size: 10px;
+        }
+        .sidebar {
+          display: none;
+          top: 46px;
+          left: max(10px, env(safe-area-inset-left));
+          width: min(300px, calc(100vw - 24px));
+          max-height: calc(100vh - 98px);
+          padding: 10px;
+          gap: 8px;
+          z-index: 30;
+        }
+        .sidebar.is-open {
+          display: flex;
+        }
+        .drawer-presets {
+          display: flex;
+        }
+        .bottom-dock {
+          left: max(10px, env(safe-area-inset-left));
+          right: max(10px, env(safe-area-inset-right));
+          bottom: max(8px, env(safe-area-inset-bottom));
+          justify-content: center;
+          flex-wrap: nowrap;
+          gap: 6px;
+          overflow-x: auto;
+          scrollbar-width: none;
+          -webkit-overflow-scrolling: touch;
+        }
+        .bottom-dock::-webkit-scrollbar {
+          display: none;
+        }
+        .dock-group {
+          flex: none;
+          gap: 3px;
+          padding: 4px 6px;
+          border-radius: 10px;
+        }
+        .dock-group .pill-btn {
+          padding: 4px 8px;
+          font-size: 11px;
+          white-space: nowrap;
+        }
+        .ground-tag {
+          padding: 2px 7px;
+          font-size: 10px;
+        }
+        .ruler-tag {
+          font-size: 10px;
+          padding: 1px 4px;
+        }
+      }
+
+      /* Narrow mobile portrait: prompt user to rotate to landscape */
+      @media (max-width: 768px) and (orientation: portrait) {
+        .rotate-overlay {
+          display: flex;
+        }
+        .topbar,
+        .sidebar,
+        .bottom-dock,
+        .status-pill,
+        #overlay-labels {
+          display: none !important;
         }
       }
     
@@ -427,6 +640,7 @@
           <span data-i18n="compare.brand">⚖️ Landmark Compare</span>
           <small data-i18n="compare.brandSub">1:1 Metric Scale · Real-time PMREM</small>
         </div>
+        <button id="btn-toggle-sidebar" class="sidebar-toggle-btn" type="button" aria-expanded="false" aria-controls="compare-sidebar" data-i18n="compare.panelToggle">Lineup</button>
         <div id="preset-bar" class="preset-bar"></div>
       </div>
       <div class="topbar-right">
@@ -435,7 +649,11 @@
       </div>
     </header>
 
-    <aside class="sidebar">
+    <aside id="compare-sidebar" class="sidebar">
+      <div class="drawer-presets">
+        <span class="drawer-presets-label" data-i18n="compare.presetsLabel">Presets</span>
+        <div id="drawer-preset-bar" class="drawer-preset-bar"></div>
+      </div>
       <div class="sidebar-header">
         <span data-i18n="compare.queueTitle">Lineup (max 4)</span>
         <span id="lineup-summary" data-i18n="compare.loading">Loading…</span>
@@ -458,6 +676,15 @@
         <button class="pill-btn" data-angle="front" type="button" data-i18n="compare.angleFront">📏 Front</button>
         <button class="pill-btn" data-angle="top" type="button" data-i18n="compare.angleTop">🧭 Top</button>
         <button class="pill-btn active" id="btn-ruler" type="button" data-i18n="compare.ruler">📏 Ruler</button>
+      </div>
+    </div>
+
+    <div id="rotate-overlay" class="rotate-overlay" role="dialog" aria-modal="true" aria-labelledby="rotate-title">
+      <div class="rotate-card">
+        <div class="rotate-icon" aria-hidden="true">📱↻</div>
+        <h2 id="rotate-title" class="rotate-title" data-i18n="compare.rotateTitle">Rotate to Landscape</h2>
+        <p class="rotate-desc" data-i18n="compare.rotateDesc">1:1 landmark scale comparison works best in landscape orientation.</p>
+        <a id="rotate-back-link" class="back-link" href="./index.html" data-i18n="compare.back">← Back to 3D Earth</a>
       </div>
     </div>
 

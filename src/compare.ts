@@ -13,7 +13,7 @@ import {
 } from "./compareLayout";
 import { SkyEnvironmentManager, type SkyEnvPhase } from "./envReflection";
 import { loadLandmarkBuilder } from "./landmarks";
-import { loadSurfaceKit, type SurfaceKit } from "./surfaces";
+import { isSharedSurfaceTexture, loadSurfaceKit, type SurfaceKit } from "./surfaces";
 import { WONDERS, type Wonder, type WonderCategory } from "./wonders";
 import {
   applyDomI18n,
@@ -45,6 +45,9 @@ interface LoadedSlot {
 const stage = document.getElementById("stage") as HTMLElement;
 const overlayLabels = document.getElementById("overlay-labels") as HTMLElement;
 const presetBar = document.getElementById("preset-bar") as HTMLElement;
+const drawerPresetBar = document.getElementById("drawer-preset-bar") as HTMLElement | null;
+const sidebarEl = document.getElementById("compare-sidebar") as HTMLElement | null;
+const btnToggleSidebar = document.getElementById("btn-toggle-sidebar") as HTMLButtonElement | null;
 const slotListEl = document.getElementById("slot-list") as HTMLElement;
 const btnAddSlot = document.getElementById("btn-add-slot") as HTMLButtonElement;
 const lineupSummaryEl = document.getElementById("lineup-summary") as HTMLElement;
@@ -64,9 +67,15 @@ let currentEnv: SkyEnvPhase =
 let currentAngle: CompareCameraAngle = "perspective";
 let showRuler = true;
 
+const isTouchDevice =
+  typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+const maxPixelRatio = isTouchDevice ? 1.5 : 2;
+const statusDefaultKey = () => (isTouchDevice ? "compare.statusDefaultTouch" : "compare.statusDefault");
+const statusReadyKey = () => (isTouchDevice ? "compare.statusReadyTouch" : "compare.statusReady");
+
 // Three.js scene and renderer
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, maxPixelRatio));
 renderer.setSize(stage.clientWidth, stage.clientHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -126,6 +135,7 @@ const rulerGroup = new THREE.Group();
 scene.add(rulerGroup);
 
 let surfaceKitPromise: Promise<SurfaceKit> | null = null;
+let activeSurfaceKit: SurfaceKit | null = null;
 let loadedSlots: LoadedSlot[] = [];
 let currentLayout: LineupLayout = { placements: [], totalWidth: 0, maxHeight: 0, maxDepth: 0 };
 let loadGeneration = 0;
@@ -143,7 +153,10 @@ let rulerBindings: RulerLabelBinding[] = [];
 
 function getSurfaceKit(): Promise<SurfaceKit> {
   if (!surfaceKitPromise) {
-    surfaceKitPromise = loadSurfaceKit();
+    surfaceKitPromise = loadSurfaceKit().then((kit) => {
+      activeSurfaceKit = kit;
+      return kit;
+    });
   }
   return surfaceKitPromise;
 }
@@ -355,16 +368,71 @@ function frameCamera(angle: CompareCameraAngle): void {
   controls.update();
 }
 
+const OWNED_TEXTURE_KEYS = [
+  "map",
+  "normalMap",
+  "roughnessMap",
+  "metalnessMap",
+  "emissiveMap",
+  "aoMap",
+  "bumpMap",
+  "alphaMap",
+  "displacementMap",
+  "lightMap",
+  "specularMap",
+  "clearcoatMap",
+  "clearcoatNormalMap",
+  "clearcoatRoughnessMap",
+] as const;
+
 function disposeGroup(group: THREE.Group): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+
   group.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) {
-      obj.geometry?.dispose();
+    const renderable = obj as THREE.Mesh | THREE.Line | THREE.Points;
+    if (renderable.geometry) {
+      geometries.add(renderable.geometry);
+    }
+    const mat = (renderable as { material?: THREE.Material | THREE.Material[] }).material;
+    if (Array.isArray(mat)) {
+      for (const m of mat) {
+        if (m) materials.add(m);
+      }
+    } else if (mat) {
+      materials.add(mat);
     }
   });
+
+  for (const mat of materials) {
+    const record = mat as unknown as Record<string, unknown>;
+    for (const key of OWNED_TEXTURE_KEYS) {
+      const val = record[key];
+      if (val instanceof THREE.Texture && !isSharedSurfaceTexture(val, activeSurfaceKit)) {
+        textures.add(val);
+      }
+    }
+    mat.dispose();
+  }
+
+  for (const tex of textures) {
+    tex.dispose();
+  }
+
+  for (const geo of geometries) {
+    geo.dispose();
+  }
 }
 
-function renderPresets(): void {
-  presetBar.innerHTML = "";
+function setSidebarOpen(open: boolean): void {
+  sidebarEl?.classList.toggle("is-open", open);
+  btnToggleSidebar?.setAttribute("aria-expanded", String(open));
+}
+
+function renderPresetsInto(container: HTMLElement | null): void {
+  if (!container) return;
+  container.innerHTML = "";
   const key = selectedIds.join(",");
   for (const preset of COMPARE_PRESETS) {
     const btn = document.createElement("button");
@@ -377,10 +445,16 @@ function renderPresets(): void {
     }
     btn.addEventListener("click", () => {
       selectedIds = [...preset.ids];
+      if (container === drawerPresetBar) setSidebarOpen(false);
       void rebuildLineup();
     });
-    presetBar.append(btn);
+    container.append(btn);
   }
+}
+
+function renderPresets(): void {
+  renderPresetsInto(presetBar);
+  renderPresetsInto(drawerPresetBar);
 }
 
 function buildGroupedSelect(currentId: string): HTMLSelectElement {
@@ -541,7 +615,7 @@ async function rebuildLineup(): Promise<void> {
   renderSlotPanel();
   frameCamera(currentAngle);
 
-  statusPillEl.textContent = t("compare.statusReady", { count: loadedSlots.length });
+  statusPillEl.textContent = t(statusReadyKey(), { count: loadedSlots.length });
   (window as any).__compare = {
     ready: true,
     ids: selectedIds,
@@ -554,6 +628,23 @@ async function rebuildLineup(): Promise<void> {
 }
 
 // Bind interaction events
+btnToggleSidebar?.addEventListener("click", () => {
+  const isOpen = sidebarEl?.classList.contains("is-open") ?? false;
+  setSidebarOpen(!isOpen);
+});
+
+stage.addEventListener("pointerdown", () => {
+  if (sidebarEl?.classList.contains("is-open")) {
+    setSidebarOpen(false);
+  }
+});
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && sidebarEl?.classList.contains("is-open")) {
+    setSidebarOpen(false);
+  }
+});
+
 btnAddSlot.addEventListener("click", () => {
   if (selectedIds.length >= MAX_COMPARE_SLOTS) return;
   const candidate = WONDERS.find((w) => !selectedIds.includes(w.id));
@@ -645,13 +736,41 @@ function animate(now: number): void {
   requestAnimationFrame(animate);
 }
 
-window.addEventListener("resize", () => {
-  const w = stage.clientWidth;
+function syncRendererSize(): void {
+  const w = Math.max(1, stage.clientWidth);
   const h = Math.max(1, stage.clientHeight);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
-});
+}
+
+let wasPortraitBlocked =
+  typeof window.matchMedia === "function" &&
+  window.matchMedia("(max-width: 768px) and (orientation: portrait)").matches;
+
+function handleOrientationSettle(): void {
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      syncRendererSize();
+      if (loadedSlots.length > 0) {
+        frameCamera(currentAngle);
+      }
+    });
+  });
+}
+
+window.addEventListener("resize", syncRendererSize);
+window.addEventListener("orientationchange", handleOrientationSettle);
+
+if (typeof window.matchMedia === "function") {
+  const portraitMq = window.matchMedia("(max-width: 768px) and (orientation: portrait)");
+  portraitMq.addEventListener("change", (ev) => {
+    if (wasPortraitBlocked && !ev.matches) {
+      handleOrientationSettle();
+    }
+    wasPortraitBlocked = ev.matches;
+  });
+}
 
 window.addEventListener("pagehide", () => {
   skyEnv.dispose();
@@ -663,10 +782,14 @@ applyDomI18n(document);
 void loadLocaleContent();
 mountLanguageSwitcher(document.getElementById("lang-switcher"), "page.title.compare");
 const backLinkEl = document.getElementById("back-link") as HTMLAnchorElement | null;
+const rotateBackLinkEl = document.getElementById("rotate-back-link") as HTMLAnchorElement | null;
 const syncBackLink = () => {
-  if (backLinkEl) backLinkEl.href = buildLocalizedHref("./index.html");
+  const href = buildLocalizedHref("./index.html");
+  if (backLinkEl) backLinkEl.href = href;
+  if (rotateBackLinkEl) rotateBackLinkEl.href = href;
 };
 syncBackLink();
+statusPillEl.textContent = t(statusDefaultKey());
 onLocaleChange(() => {
   syncBackLink();
   renderPresets();
@@ -679,7 +802,9 @@ onLocaleChange(() => {
         groundBindings[i].el.innerHTML = `<strong>${getWonderDisplayName(slot.wonder)}</strong><span>${t("compare.heightBadge", { h: Math.round(placement.height) })}</span>`;
       }
     }
-    statusPillEl.textContent = t("compare.statusReady", { count: loadedSlots.length });
+    statusPillEl.textContent = t(statusReadyKey(), { count: loadedSlots.length });
+  } else {
+    statusPillEl.textContent = t(statusDefaultKey());
   }
 });
 

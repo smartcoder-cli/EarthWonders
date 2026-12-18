@@ -174,4 +174,10 @@ export const UI_EN: UiMessages = {
   "compare.preset.megastructures": "Megastructures",
   "compare.preset.greatBridges": "Great Bridges",
   "compare.preset.towersAndIcons": "Towers & Icons",
+  "compare.rotateTitle": "Rotate to Landscape",
+  "compare.rotateDesc": "1:1 landmark scale comparison works best in landscape orientation.",
+  "compare.panelToggle": "Lineup",
+  "compare.presetsLabel": "Presets",
+  "compare.statusReadyTouch": "{count} landmarks at 1:1 scale · Drag rotate · Pinch zoom",
+  "compare.statusDefaultTouch": "Drag rotate · Pinch zoom · 1:1 metric grid",
 };

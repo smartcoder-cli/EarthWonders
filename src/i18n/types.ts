@@ -197,6 +197,12 @@ export interface UiMessages {
   "compare.preset.megastructures": string;
   "compare.preset.greatBridges": string;
   "compare.preset.towersAndIcons": string;
+  "compare.rotateTitle": string;
+  "compare.rotateDesc": string;
+  "compare.panelToggle": string;
+  "compare.presetsLabel": string;
+  "compare.statusReadyTouch": string;
+  "compare.statusDefaultTouch": string;
 }
 
 export type UiMessageKey = keyof UiMessages;
