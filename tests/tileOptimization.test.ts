@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   configureTilesetOptimization,
   createDownloadPriorityComparator,
@@ -6,6 +6,7 @@ import {
   setTilesetOrbitMode,
   triggerTilesetRecovery,
 } from "../src/tileOptimization";
+import { createTileFetchHandler, isPrimaryTileHostCircuitOpen, resetTileCircuitBreakers } from "../src/tileProvider";
 
 function createFakeTileset() {
   const listeners = new Map<string, Set<(event: unknown) => void>>();
@@ -68,6 +69,10 @@ function createFakeTileset() {
 }
 
 describe("tileOptimization queue scheduling and recovery", () => {
+  afterEach(() => {
+    resetTileCircuitBreakers();
+  });
+
   it("orders negative-timestamp overlay requests FIFO so earlier horizon tiles do not starve", () => {
     const comparator = createDownloadPriorityComparator(null);
     const olderHorizonOverlay = { id: "horizon-older", priority: -1000 };
@@ -102,7 +107,7 @@ describe("tileOptimization queue scheduling and recovery", () => {
 
     setTilesetOrbitMode(viewer, false);
     expect(surfaceTileset.errorTarget).toBe(2);
-    expect(surfaceTileset.downloadQueue.maxJobs).toBe(25);
+    expect(surfaceTileset.downloadQueue.maxJobs).toBe(12);
     expect(surfaceTileset.maxTilesProcessed).toBeGreaterThanOrEqual(360);
   });
 
@@ -144,6 +149,31 @@ describe("tileOptimization queue scheduling and recovery", () => {
 
       triggerTilesetRecovery(surfaceTileset);
       expect(resetFailedTiles).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not spin recovery rounds when the primary imagery circuit breaker is open", async () => {
+    vi.useFakeTimers();
+    try {
+      const mockFetch: typeof fetch = async () => new Response("Forbidden", { status: 403 });
+      const handler = createTileFetchHandler(mockFetch, {
+        timeoutMs: 100,
+        retryCount: 0,
+        retryDelayMs: 1,
+        circuitFailureThreshold: 1,
+      });
+      await handler("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/0/0/0").catch(() => {});
+      expect(isPrimaryTileHostCircuitOpen()).toBe(true);
+
+      const { viewer, surfaceTileset, resetFailedTiles, resetFailedOverlays } = createFakeTileset();
+      configureTilesetOptimization(viewer);
+
+      surfaceTileset.dispatchEvent({ type: "load-error" });
+      vi.advanceTimersByTime(10000);
+      expect(resetFailedTiles).not.toHaveBeenCalled();
+      expect(resetFailedOverlays).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

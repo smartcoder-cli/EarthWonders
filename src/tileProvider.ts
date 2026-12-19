@@ -1,20 +1,21 @@
 /**
- * Smart Cascading Tile Loader & Fast Tile Fallback Resampler
+ * Smart Cascading Tile Loader, Circuit Breaker & Fast Tile Fallback Resampler
  *
  * Core goals:
- * 1. Resolve ArcGIS placeholder tiles or 404s in remote mountain/ocean regions (e.g. Machu Picchu).
- * 2. Eliminate permanent black holes on distant horizon tiles caused by timeouts, HTTP 429/5xx throttling, network jitter, or missing low zooms (z <= 10).
+ * 1. Resolve ArcGIS placeholder tiles, 403s, CORS blocks, or 404s in remote regions (e.g. Machu Picchu).
+ * 2. Trip a domain-level circuit breaker after repeated 403 / TypeError (CORS) failures so we stop hammering
+ *    a blocked host and avoid endless same-domain fallback & console error storms.
+ * 3. Route failed or circuit-broken requests to a live-verified secondary satellite source
+ *    (EOX Sentinel-2 Cloudless 2020) and finally to bundled local z=0..2 fallback tiles so the globe is never black.
  *
  * Performance architecture:
  * 1. Zero-overhead Pass-through:
- *    Normal HD satellite tiles (HTTP 200, non-text error page, Content-Length > 3500 bytes) return the native Response untouched,
- *    using native browser streaming and disk cache.
+ *    Normal HD satellite tiles (HTTP 200, non-text error page, Content-Length > 3500 bytes) return the native Response untouched.
  * 2. Bounded Timeout & Transient Retry:
- *    Attach an independent AbortController timeout to external tile requests (preventing hung connections from occupying 4/25 concurrency slots),
- *    retry once after a short backoff on timeout, network error, or 408/429/5xx, then immediately fall back to ancestor resampling.
- * 3. Full-range Coalesced Ancestor Reuse:
- *    For any zoom z >= 1 (not just z >= 10), coalesce fetches for the nearest valid ancestor tile and resample to 256x256 JPEG,
- *    reusing LRU-cached decoded bitmaps to eliminate blank gaps and prevent DataCache from locking on rejected Promises.
+ *    Attach an independent AbortController timeout to external tile requests, retry once on timeout/408/429/5xx
+ *    (with cache: "reload" on suspected CORS/cache-poisoning TypeError), and skip retrying hard 403/404 responses.
+ * 3. Cascading Failover:
+ *    Primary host -> Ancestor resample (only while primary circuit is closed) -> Secondary Sentinel-2 -> Local z=0..2 tiles.
  */
 
 export interface TileCoords {
@@ -32,15 +33,109 @@ export interface TileProviderOptions {
   retryCount?: number;
   /** Base retry backoff delay in ms (default 280ms) */
   retryDelayMs?: number;
+  /** Consecutive 403 / CORS TypeError count required to trip a host circuit breaker (default 5) */
+  circuitFailureThreshold?: number;
+  /** Base URL prefix for Vite static assets (defaults to import.meta.env.BASE_URL or "/") */
+  localBaseUrl?: string;
   /** Optional custom resample callback (for injection in headless unit tests) */
   resampleTile?: (coords: TileCoords, originalFetch: typeof fetch, signal: AbortSignal | null) => Promise<ArrayBuffer | null>;
 }
+
+export const PRIMARY_IMAGERY_HOST = "server.arcgisonline.com";
+
+/**
+ * Live-verified secondary public satellite imagery (EOX Sentinel-2 Cloudless 2020, EPSG:3857).
+ * Attribution: "Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH" (CC-BY 4.0).
+ */
+export const SECONDARY_SATELLITE_TEMPLATE =
+  "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/{z}/{y}/{x}.jpg";
+export const SECONDARY_SATELLITE_MAX_ZOOM = 15;
+export const LOCAL_FALLBACK_MAX_ZOOM = 1;
 
 const TILE_URL_PATTERN = /(https?:\/\/[^\/]+(?:\/[^\/]+)*\/tile\/)(\d+)\/(\d+)\/(\d+)(\?.*)?$/i;
 
 const DEFAULT_TILE_TIMEOUT_MS = 9000;
 const DEFAULT_TRANSIENT_RETRIES = 1;
 const DEFAULT_RETRY_DELAY_MS = 280;
+const DEFAULT_CIRCUIT_FAILURE_THRESHOLD = 5;
+
+interface HostCircuitState {
+  failures: number;
+  open: boolean;
+  warned: boolean;
+}
+
+const hostCircuits = new Map<string, HostCircuitState>();
+
+function getOrCreateCircuit(host: string): HostCircuitState {
+  let state = hostCircuits.get(host);
+  if (!state) {
+    state = { failures: 0, open: false, warned: false };
+    hostCircuits.set(host, state);
+  }
+  return state;
+}
+
+function getHostname(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function recordHostSuccess(host: string): void {
+  if (!host) return;
+  const state = hostCircuits.get(host);
+  if (state) {
+    state.failures = 0;
+  }
+}
+
+function recordHostHardFailure(host: string, threshold: number, reason: string): boolean {
+  if (!host) return false;
+  const state = getOrCreateCircuit(host);
+  state.failures += 1;
+  if (!state.open && state.failures >= threshold) {
+    state.open = true;
+    if (!state.warned) {
+      state.warned = true;
+      console.warn(
+        `[EarthWonders] Tile host "${host}" circuit opened after ${state.failures} consecutive failures (${reason}). Falling back to secondary satellite imagery / local tiles.`,
+      );
+    }
+  }
+  return state.open;
+}
+
+export function isTileHostCircuitOpen(host: string): boolean {
+  return Boolean(hostCircuits.get(host.toLowerCase())?.open);
+}
+
+export function isPrimaryTileHostCircuitOpen(): boolean {
+  return isTileHostCircuitOpen(PRIMARY_IMAGERY_HOST);
+}
+
+export function resetTileCircuitBreakers(): void {
+  hostCircuits.clear();
+}
+
+export function getSecondaryTileUrl(z: number, y: number, x: number): string {
+  return SECONDARY_SATELLITE_TEMPLATE
+    .replace("{z}", String(z))
+    .replace("{y}", String(y))
+    .replace("{x}", String(x));
+}
+
+export function getLocalFallbackTileUrl(z: number, y: number, x: number, baseUrl?: string): string {
+  const rawBase =
+    baseUrl ??
+    (typeof import.meta !== "undefined" && import.meta.env && typeof import.meta.env.BASE_URL === "string"
+      ? import.meta.env.BASE_URL
+      : "/");
+  const normalizedBase = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
+  return `${normalizedBase}earth-fallback/${z}/${y}/${x}.jpg`;
+}
 
 // Cache decoded parent satellite bitmaps for instant resampling of sibling child tiles (LRU-bounded to cap memory)
 const MAX_PARENT_BITMAP_CACHE = 96;
@@ -149,6 +244,10 @@ function isErrorPayloadText(buffer: ArrayBuffer): boolean {
     sample.startsWith("<?xml") ||
     sample.startsWith('{"error"')
   );
+}
+
+function isHardCircuitFailureError(err: unknown): err is TypeError {
+  return err instanceof TypeError;
 }
 
 export function shouldRetryTileStatus(status: number): boolean {
@@ -414,8 +513,170 @@ async function synthesizeFallbackTile(
   return null;
 }
 
+async function fetchSecondarySatelliteTile(
+  coords: TileCoords,
+  originalFetch: typeof fetch,
+  signal: AbortSignal | null | undefined,
+  timeoutMs: number,
+  threshold: number,
+): Promise<Response | null> {
+  const secondaryHost = getHostname(SECONDARY_SATELLITE_TEMPLATE);
+  if (isTileHostCircuitOpen(secondaryHost)) {
+    return null;
+  }
+
+  const targetZ = Math.min(coords.z, SECONDARY_SATELLITE_MAX_ZOOM);
+  const scale = 2 ** (coords.z - targetZ);
+  const targetY = Math.floor(coords.y / scale);
+  const targetX = Math.floor(coords.x / scale);
+  const secondaryUrl = getSecondaryTileUrl(targetZ, targetY, targetX);
+
+  try {
+    const res = await fetchOnceWithTimeout(originalFetch, secondaryUrl, undefined, signal, timeoutMs);
+    if (res.status === 200 && !isNonImageContentType(res.headers.get("content-type"))) {
+      recordHostSuccess(secondaryHost);
+      if (targetZ === coords.z) {
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength > 0 && !isErrorPayloadText(buf)) {
+          return new Response(buf, {
+            status: 200,
+            statusText: "OK",
+            headers: {
+              "Content-Type": res.headers.get("content-type") || "image/jpeg",
+              "Content-Length": String(buf.byteLength),
+              "X-Earth-Wonders-Fallback": "secondary",
+            },
+          });
+        }
+      } else {
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength > 0 && !isErrorPayloadText(buf)) {
+          if (typeof createImageBitmap === "function") {
+            const bitmap = await createImageBitmap(new Blob([buf], { type: "image/jpeg" }), {
+              premultiplyAlpha: "none",
+              colorSpaceConversion: "none",
+            });
+            try {
+              const resampled = await resampleFromBitmap(bitmap, coords.z, coords.y, coords.x, targetZ);
+              return new Response(resampled, {
+                status: 200,
+                statusText: "OK",
+                headers: {
+                  "Content-Type": "image/jpeg",
+                  "Content-Length": String(resampled.byteLength),
+                  "X-Earth-Wonders-Fallback": "secondary-resampled",
+                },
+              });
+            } finally {
+              bitmap.close?.();
+            }
+          }
+          return new Response(buf, {
+            status: 200,
+            statusText: "OK",
+            headers: {
+              "Content-Type": res.headers.get("content-type") || "image/jpeg",
+              "Content-Length": String(buf.byteLength),
+              "X-Earth-Wonders-Fallback": "secondary",
+            },
+          });
+        }
+      }
+    } else if (res.status === 403) {
+      recordHostHardFailure(secondaryHost, threshold, "HTTP 403");
+    }
+  } catch (err) {
+    if ((err instanceof DOMException && err.name === "AbortError") || signal?.aborted) {
+      throw createAbortError();
+    }
+    if (isHardCircuitFailureError(err)) {
+      recordHostHardFailure(secondaryHost, threshold, err.message || "TypeError/CORS");
+    }
+  }
+
+  return null;
+}
+
+function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+async function fetchLocalFallbackTile(
+  coords: TileCoords,
+  _originalFetch: typeof fetch,
+  signal: AbortSignal | null | undefined,
+  _timeoutMs: number,
+  _localBaseUrl?: string,
+): Promise<Response | null> {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+  const localZ = Math.min(coords.z, LOCAL_FALLBACK_MAX_ZOOM);
+  const scale = 2 ** (coords.z - localZ);
+  const localY = Math.floor(coords.y / scale);
+  const localX = Math.floor(coords.x / scale);
+
+  try {
+    const { EARTH_FALLBACK_TILES_BASE64 } = await import("./earthFallbackData");
+    const b64 = EARTH_FALLBACK_TILES_BASE64[`${localZ}/${localY}/${localX}`];
+    if (!b64) {
+      return null;
+    }
+    const buf = decodeBase64ToArrayBuffer(b64);
+    if (buf.byteLength === 0) {
+      return null;
+    }
+
+    if (localZ < coords.z && typeof createImageBitmap === "function") {
+      try {
+        const bitmap = await createImageBitmap(new Blob([buf], { type: "image/jpeg" }), {
+          premultiplyAlpha: "none",
+          colorSpaceConversion: "none",
+        });
+        try {
+          const resampled = await resampleFromBitmap(bitmap, coords.z, coords.y, coords.x, localZ);
+          return new Response(resampled, {
+            status: 200,
+            statusText: "OK",
+            headers: {
+              "Content-Type": "image/jpeg",
+              "Content-Length": String(resampled.byteLength),
+              "X-Earth-Wonders-Fallback": "local-resampled",
+            },
+          });
+        } finally {
+          bitmap.close?.();
+        }
+      } catch {
+        // Fallback to raw local ancestor bytes below
+      }
+    }
+
+    return new Response(buf, {
+      status: 200,
+      statusText: "OK",
+      headers: {
+        "Content-Type": "image/jpeg",
+        "Content-Length": String(buf.byteLength),
+        "X-Earth-Wonders-Fallback": "local",
+      },
+    });
+  } catch (err) {
+    if ((err instanceof DOMException && err.name === "AbortError") || signal?.aborted) {
+      throw createAbortError();
+    }
+    return null;
+  }
+}
+
 /**
- * Create a fetch handler with timeout control, short-backoff retry, and full-range ancestor resampling (injectable for tests).
+ * Create a fetch handler with timeout control, circuit breaker, secondary satellite failover,
+ * local z=0..2 tile fallback, and full-range ancestor resampling.
  */
 export function createTileFetchHandler(
   originalFetch: typeof fetch,
@@ -424,6 +685,8 @@ export function createTileFetchHandler(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TILE_TIMEOUT_MS;
   const retryCount = Math.max(0, options.retryCount ?? DEFAULT_TRANSIENT_RETRIES);
   const retryDelayMs = Math.max(0, options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS);
+  const circuitThreshold = Math.max(1, options.circuitFailureThreshold ?? DEFAULT_CIRCUIT_FAILURE_THRESHOLD);
+  const localBaseUrl = options.localBaseUrl;
   const resampleFn = options.resampleTile;
 
   return async function (input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -444,13 +707,31 @@ export function createTileFetchHandler(
       throw createAbortError();
     }
 
+    const host = getHostname(url);
+
+    // If the primary host circuit breaker is open, bypass it completely (secondary -> local fallback)
+    if (isTileHostCircuitOpen(host)) {
+      const secondaryRes = await fetchSecondarySatelliteTile(coords, originalFetch, signal, timeoutMs, circuitThreshold);
+      if (secondaryRes) return secondaryRes;
+
+      const localRes = await fetchLocalFallbackTile(coords, originalFetch, signal, timeoutMs, localBaseUrl);
+      if (localRes) return localRes;
+
+      throw new Error(`Tile host circuit open and all fallbacks failed: ${url}`);
+    }
+
     let lastRes: Response | null = null;
     let rawBuf: ArrayBuffer | null = null;
     let lastError: unknown = null;
+    let sawHardFailure = false;
 
     for (let attempt = 0; attempt <= retryCount; attempt++) {
       try {
-        const res = await fetchOnceWithTimeout(originalFetch, input, init, signal, timeoutMs);
+        const attemptInit =
+          attempt > 0 && sawHardFailure
+            ? { ...(init ?? {}), cache: "reload" as RequestCache }
+            : init;
+        const res = await fetchOnceWithTimeout(originalFetch, input, attemptInit, signal, timeoutMs);
         lastRes = res;
 
         if (res.status === 200) {
@@ -460,6 +741,7 @@ export function createTileFetchHandler(
 
           // (A) Zero-copy pass-through for normal HD satellite imagery
           if (len > 3500 && !isNonImageContentType(contentType)) {
+            recordHostSuccess(host);
             return res;
           }
 
@@ -471,6 +753,7 @@ export function createTileFetchHandler(
             !isPlaceholderTile(rawBuf) &&
             !isErrorPayloadText(rawBuf)
           ) {
+            recordHostSuccess(host);
             return new Response(rawBuf, {
               status: 200,
               statusText: "OK",
@@ -482,12 +765,19 @@ export function createTileFetchHandler(
           break;
         }
 
-        // (C) 404 usually indicates a permanently missing tile; skip retry and go straight to ancestor resampling
+        // (C) 403 Forbidden: count toward circuit breaker and immediately fall back to secondary/local
+        if (res.status === 403) {
+          sawHardFailure = true;
+          recordHostHardFailure(host, circuitThreshold, "HTTP 403");
+          break;
+        }
+
+        // (D) 404 usually indicates a permanently missing tile; skip retry and go straight to ancestor resampling
         if (res.status === 404) {
           break;
         }
 
-        // (D) Transient server errors (408/425/429/5xx): retry after a short backoff
+        // (E) Transient server errors (408/425/429/5xx): retry after a short backoff
         if (shouldRetryTileStatus(res.status) && attempt < retryCount) {
           await sleepWithSignal(retryDelayMs * (attempt + 1), signal);
           continue;
@@ -498,6 +788,11 @@ export function createTileFetchHandler(
           throw createAbortError();
         }
         lastError = err;
+        if (isHardCircuitFailureError(err)) {
+          sawHardFailure = true;
+          const tripped = recordHostHardFailure(host, circuitThreshold, err.message || "TypeError/CORS");
+          if (tripped) break;
+        }
         if (attempt < retryCount) {
           await sleepWithSignal(retryDelayMs * (attempt + 1), signal);
           continue;
@@ -509,21 +804,35 @@ export function createTileFetchHandler(
       throw createAbortError();
     }
 
-    // Trigger fast ancestor resampling fallback (including z <= 10 low zooms and network/5xx/429 failures)
-    const synthesizedBuf = resampleFn
-      ? await resampleFn(coords, originalFetch, signal ?? null)
-      : await synthesizeFallbackTile(coords, originalFetch, signal, timeoutMs);
+    // Only attempt same-host ancestor resampling if the primary host circuit is still closed and this wasn't a hard 403/CORS failure
+    if (!isTileHostCircuitOpen(host) && !sawHardFailure) {
+      const synthesizedBuf = resampleFn
+        ? await resampleFn(coords, originalFetch, signal ?? null)
+        : await synthesizeFallbackTile(coords, originalFetch, signal, timeoutMs);
 
-    if (synthesizedBuf) {
-      return new Response(synthesizedBuf, {
-        status: 200,
-        statusText: "OK",
-        headers: {
-          "Content-Type": "image/jpeg",
-          "Content-Length": String(synthesizedBuf.byteLength),
-          "X-Earth-Wonders-Fallback": "resampled",
-        },
-      });
+      if (synthesizedBuf) {
+        return new Response(synthesizedBuf, {
+          status: 200,
+          statusText: "OK",
+          headers: {
+            "Content-Type": "image/jpeg",
+            "Content-Length": String(synthesizedBuf.byteLength),
+            "X-Earth-Wonders-Fallback": "resampled",
+          },
+        });
+      }
+    }
+
+    // Fail over to secondary public satellite imagery (EOX Sentinel-2 Cloudless)
+    const secondaryRes = await fetchSecondarySatelliteTile(coords, originalFetch, signal, timeoutMs, circuitThreshold);
+    if (secondaryRes) {
+      return secondaryRes;
+    }
+
+    // Final safety net: bundled local z=0..2 fallback tiles (never black globe)
+    const localRes = await fetchLocalFallbackTile(coords, originalFetch, signal, timeoutMs, localBaseUrl);
+    if (localRes) {
+      return localRes;
     }
 
     if (lastRes && (lastRes.status === 404 || rawBuf !== null)) {
@@ -555,5 +864,5 @@ export function installTileProvider(options: TileProviderOptions = {}): void {
   const originalFetch = window.fetch.bind(window);
   window.fetch = createTileFetchHandler(originalFetch, options);
 
-  console.info("✨ [EarthWonders] 增强版卫星瓦片超时保护、自动重试与全层级重采样层已就绪。");
+  console.info("✨ [EarthWonders] 增强版卫星瓦片超时保护、熔断降级、备用卫星源与本地兜底瓦片层已就绪。");
 }

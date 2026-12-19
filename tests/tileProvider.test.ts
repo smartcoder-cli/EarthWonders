@@ -1,12 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   buildFallbackLevels,
   createTileFetchHandler,
   fastHash32,
+  getLocalFallbackTileUrl,
+  getSecondaryTileUrl,
   isNonImageContentType,
   isPlaceholderTile,
+  isPrimaryTileHostCircuitOpen,
   makeTileUrl,
   parseTileUrl,
+  resetTileCircuitBreakers,
   shouldRetryTileStatus,
 } from "../src/tileProvider";
 
@@ -190,5 +194,92 @@ describe("createTileFetchHandler", () => {
     ).rejects.toMatchObject({ name: "AbortError" });
     expect(calls).toBe(1);
     expect(fallbackCalled).toBe(false);
+  });
+});
+
+describe("circuit breaker, secondary satellite failover, and local fallback", () => {
+  beforeEach(() => {
+    resetTileCircuitBreakers();
+  });
+
+  it("builds local fallback URLs respecting Vite BASE_URL and EOX secondary URLs", () => {
+    expect(getLocalFallbackTileUrl(0, 0, 0, "/EarthWonders/")).toBe("/EarthWonders/earth-fallback/0/0/0.jpg");
+    expect(getLocalFallbackTileUrl(2, 1, 3, "/EarthWonders")).toBe("/EarthWonders/earth-fallback/2/1/3.jpg");
+    expect(getLocalFallbackTileUrl(1, 0, 1, "/")).toBe("/earth-fallback/1/0/1.jpg");
+    expect(getSecondaryTileUrl(3, 5, 2)).toBe(
+      "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/3/5/2.jpg",
+    );
+  });
+
+  it("trips the primary circuit breaker after repeated 403s and switches straight to secondary satellite imagery", async () => {
+    const requestedUrls: string[] = [];
+    const secondaryTile = new Uint8Array(5000).fill(9);
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : String(input);
+      requestedUrls.push(url);
+      if (url.includes("server.arcgisonline.com")) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      if (url.includes("tiles.maps.eox.at")) {
+        return new Response(secondaryTile, {
+          status: 200,
+          headers: { "content-type": "image/jpeg", "content-length": String(secondaryTile.byteLength) },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const handler = createTileFetchHandler(mockFetch, {
+      timeoutMs: 200,
+      retryCount: 1,
+      retryDelayMs: 1,
+      circuitFailureThreshold: 3,
+      localBaseUrl: "/EarthWonders/",
+    });
+
+    // First 3 requests hit primary (403) -> immediately fail over to secondary; 3rd trips circuit
+    for (let i = 0; i < 3; i++) {
+      const res = await handler(`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/3/5/${i}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("X-Earth-Wonders-Fallback")).toBe("secondary");
+    }
+    expect(isPrimaryTileHostCircuitOpen()).toBe(true);
+    const primaryHitsAfterTrip = requestedUrls.filter((u) => u.includes("server.arcgisonline.com")).length;
+    expect(primaryHitsAfterTrip).toBe(3);
+
+    // 4th request bypasses primary completely
+    const res4 = await handler("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/3/5/7");
+    expect(res4.status).toBe(200);
+    expect(res4.headers.get("X-Earth-Wonders-Fallback")).toBe("secondary");
+    expect(requestedUrls.filter((u) => u.includes("server.arcgisonline.com")).length).toBe(3);
+  });
+
+  it("retries CORS-like TypeError with cache reload and falls back to bundled lazy-loaded z=0..1 tiles when remote hosts fail", async () => {
+    const calls: Array<{ url: string; cache?: RequestCache }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : String(input);
+      calls.push({ url, cache: init?.cache });
+      throw new TypeError("Failed to fetch");
+    };
+
+    const handler = createTileFetchHandler(mockFetch, {
+      timeoutMs: 200,
+      retryCount: 1,
+      retryDelayMs: 1,
+      circuitFailureThreshold: 5,
+    });
+
+    const res = await handler("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/1/1/0");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("X-Earth-Wonders-Fallback")).toBe("local");
+    expect(res.headers.get("Content-Type")).toBe("image/jpeg");
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    expect(bytes.byteLength).toBeGreaterThan(1000);
+    // Verify JPEG SOI magic bytes (0xFF 0xD8 0xFF)
+    expect(bytes[0]).toBe(0xff);
+    expect(bytes[1]).toBe(0xd8);
+    expect(bytes[2]).toBe(0xff);
+    expect(calls[0].cache).toBeUndefined();
+    expect(calls[1].cache).toBe("reload");
   });
 });
