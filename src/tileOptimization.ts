@@ -1,9 +1,10 @@
 import type tellux from "tellux";
+import { isPrimaryTileHostCircuitOpen } from "./tileProvider";
 import type { OptimizedTileset, TilesetPluginLike } from "./types/global";
 
 const DEFAULT_BASE_ERROR_TARGET = 2;
 const DEFAULT_BASE_MAX_TILES_PROCESSED = 360;
-const DEFAULT_BASE_MAX_JOBS = 25;
+const DEFAULT_BASE_MAX_JOBS = 12;
 const MIN_PARSE_QUEUE_JOBS = 16;
 const MIN_OVERLAY_PROCESS_JOBS = 16;
 const ORBIT_ERROR_TARGET = 5.5;
@@ -106,13 +107,17 @@ function attachFailureRecovery(tileset: OptimizedTileset): void {
   let endNudgeSent = false;
 
   const scheduleRecovery = () => {
-    if (recoveryTimer !== null || consecutiveFailures >= MAX_CONSECUTIVE_RECOVERY_ROUNDS) {
+    if (
+      recoveryTimer !== null ||
+      consecutiveFailures >= MAX_CONSECUTIVE_RECOVERY_ROUNDS ||
+      isPrimaryTileHostCircuitOpen()
+    ) {
       return;
     }
     const delayMs = 1500 * 2 ** consecutiveFailures;
     recoveryTimer = setTimeout(() => {
       recoveryTimer = null;
-      if (consecutiveFailures >= MAX_CONSECUTIVE_RECOVERY_ROUNDS) return;
+      if (consecutiveFailures >= MAX_CONSECUTIVE_RECOVERY_ROUNDS || isPrimaryTileHostCircuitOpen()) return;
       consecutiveFailures += 1;
       triggerTilesetRecovery(tileset);
     }, delayMs);
@@ -174,7 +179,7 @@ export function configureTilesetOptimization(viewer: InstanceType<typeof tellux.
 
   baseErrorTarget = Math.max(tileset.errorTarget ?? DEFAULT_BASE_ERROR_TARGET, DEFAULT_BASE_ERROR_TARGET);
   baseMaxTilesProcessed = Math.max(tileset.maxTilesProcessed ?? DEFAULT_BASE_MAX_TILES_PROCESSED, DEFAULT_BASE_MAX_TILES_PROCESSED);
-  baseMaxJobs = Math.max(tileset.downloadQueue?.maxJobs ?? DEFAULT_BASE_MAX_JOBS, DEFAULT_BASE_MAX_JOBS);
+  baseMaxJobs = Math.min(tileset.downloadQueue?.maxJobs ?? DEFAULT_BASE_MAX_JOBS, DEFAULT_BASE_MAX_JOBS);
 
   tileset.errorTarget = baseErrorTarget;
   tileset.maxTilesProcessed = baseMaxTilesProcessed;
