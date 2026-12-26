@@ -41,10 +41,11 @@ export class LandmarkManager {
     if (inFlight) return inFlight;
 
     const promise = (async () => {
+      let group: THREE.Group | undefined;
       try {
         const build = await loadLandmarkBuilder(wonder.id);
         if (!build || this.destroyed) return undefined;
-        const group = build(this.surfaceKit);
+        group = build(this.surfaceKit);
         this.resources.set(group, new LandmarkResources(group, this.surfaceKit));
         group.name = wonder.id;
         group.userData.wonderId = wonder.id;
@@ -71,6 +72,7 @@ export class LandmarkManager {
         this.trimCache(wonder.id);
         return group;
       } catch (err) {
+        if (group) this.release(wonder.id, group);
         console.error(`加载地标 ${wonder.nameZh} 失败:`, err);
         return undefined;
       } finally {
