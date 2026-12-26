@@ -13,7 +13,8 @@ import {
 } from "./compareLayout";
 import { SkyEnvironmentManager, type SkyEnvPhase } from "./envReflection";
 import { loadLandmarkBuilder } from "./landmarks";
-import { isSharedSurfaceTexture, loadSurfaceKit, type SurfaceKit } from "./surfaces";
+import { LandmarkResources } from "./landmarkResources";
+import { loadSurfaceKit, type SurfaceKit } from "./surfaces";
 import { WONDERS, type Wonder, type WonderCategory } from "./wonders";
 import {
   applyDomI18n,
@@ -135,7 +136,7 @@ const rulerGroup = new THREE.Group();
 scene.add(rulerGroup);
 
 let surfaceKitPromise: Promise<SurfaceKit> | null = null;
-let activeSurfaceKit: SurfaceKit | null = null;
+const modelResources = new WeakMap<THREE.Group, LandmarkResources>();
 let loadedSlots: LoadedSlot[] = [];
 let currentLayout: LineupLayout = { placements: [], totalWidth: 0, maxHeight: 0, maxDepth: 0 };
 let loadGeneration = 0;
@@ -153,10 +154,7 @@ let rulerBindings: RulerLabelBinding[] = [];
 
 function getSurfaceKit(): Promise<SurfaceKit> {
   if (!surfaceKitPromise) {
-    surfaceKitPromise = loadSurfaceKit().then((kit) => {
-      activeSurfaceKit = kit;
-      return kit;
-    });
+    surfaceKitPromise = loadSurfaceKit();
   }
   return surfaceKitPromise;
 }
@@ -268,6 +266,7 @@ function applyEnvironment(phase: SkyEnvPhase): void {
 
   for (const slot of loadedSlots) {
     slot.setNightMode?.(isNight);
+    modelResources.get(slot.group)?.capture();
   }
 
   for (const btn of envGroup.querySelectorAll<HTMLButtonElement>(".pill-btn")) {
@@ -368,61 +367,9 @@ function frameCamera(angle: CompareCameraAngle): void {
   controls.update();
 }
 
-const OWNED_TEXTURE_KEYS = [
-  "map",
-  "normalMap",
-  "roughnessMap",
-  "metalnessMap",
-  "emissiveMap",
-  "aoMap",
-  "bumpMap",
-  "alphaMap",
-  "displacementMap",
-  "lightMap",
-  "specularMap",
-  "clearcoatMap",
-  "clearcoatNormalMap",
-  "clearcoatRoughnessMap",
-] as const;
-
 function disposeGroup(group: THREE.Group): void {
-  const geometries = new Set<THREE.BufferGeometry>();
-  const materials = new Set<THREE.Material>();
-  const textures = new Set<THREE.Texture>();
-
-  group.traverse((obj) => {
-    const renderable = obj as THREE.Mesh | THREE.Line | THREE.Points;
-    if (renderable.geometry) {
-      geometries.add(renderable.geometry);
-    }
-    const mat = (renderable as { material?: THREE.Material | THREE.Material[] }).material;
-    if (Array.isArray(mat)) {
-      for (const m of mat) {
-        if (m) materials.add(m);
-      }
-    } else if (mat) {
-      materials.add(mat);
-    }
-  });
-
-  for (const mat of materials) {
-    const record = mat as unknown as Record<string, unknown>;
-    for (const key of OWNED_TEXTURE_KEYS) {
-      const val = record[key];
-      if (val instanceof THREE.Texture && !isSharedSurfaceTexture(val, activeSurfaceKit)) {
-        textures.add(val);
-      }
-    }
-    mat.dispose();
-  }
-
-  for (const tex of textures) {
-    tex.dispose();
-  }
-
-  for (const geo of geometries) {
-    geo.dispose();
-  }
+  modelResources.get(group)?.dispose();
+  modelResources.delete(group);
 }
 
 function setSidebarOpen(open: boolean): void {
@@ -557,74 +504,85 @@ async function rebuildLineup(): Promise<void> {
   syncUrl();
   statusPillEl.textContent = t("compare.statusAssembling");
 
-  const kit = await getSurfaceKit();
-  if (gen !== loadGeneration) return;
-
   const builtEntries: LoadedSlot[] = [];
-  for (const id of selectedIds) {
-    const wonder = wonderById.get(id);
-    if (!wonder) continue;
-    const builder = await loadLandmarkBuilder(id);
+  const pendingGroups: THREE.Group[] = [];
+  let committed = false;
+  try {
+    const kit = await getSurfaceKit();
     if (gen !== loadGeneration) return;
-    if (!builder) continue;
+    for (const id of selectedIds) {
+      const wonder = wonderById.get(id);
+      if (!wonder) continue;
+      const builder = await loadLandmarkBuilder(id);
+      if (gen !== loadGeneration) return;
+      if (!builder) continue;
 
-    const group = builder(kit);
-    group.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(group);
-    const size = box.getSize(new THREE.Vector3());
-    const center = box.getCenter(new THREE.Vector3());
+      const group = builder(kit);
+      pendingGroups.push(group);
+      modelResources.set(group, new LandmarkResources(group, kit));
+      group.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(group);
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
 
-    builtEntries.push({
-      id,
-      wonder,
-      group,
-      setNightMode: group.userData?.setNightMode as ((on: boolean) => void) | undefined,
-      updateAnimation: group.userData?.updateAnimation as ((dt: number, isNight: boolean) => void) | undefined,
-      dimension: {
+      builtEntries.push({
         id,
-        width: size.x,
-        height: size.y,
-        depth: size.z,
-        minY: box.min.y,
-        centerX: center.x,
-        centerZ: center.z,
-      },
-    });
+        wonder,
+        group,
+        setNightMode: group.userData?.setNightMode as ((on: boolean) => void) | undefined,
+        updateAnimation: group.userData?.updateAnimation as ((dt: number, isNight: boolean) => void) | undefined,
+        dimension: {
+          id,
+          width: size.x,
+          height: size.y,
+          depth: size.z,
+          minY: box.min.y,
+          centerX: center.x,
+          centerZ: center.z,
+        },
+      });
+    }
+
+    // Clean up previous models
+    for (const old of loadedSlots) {
+      lineupRoot.remove(old.group);
+      disposeGroup(old.group);
+    }
+    loadedSlots = builtEntries;
+    committed = true;
+
+    const layout = computeLineupLayout(loadedSlots.map((s) => s.dimension));
+    currentLayout = layout;
+
+    for (let i = 0; i < loadedSlots.length; i++) {
+      const slot = loadedSlots[i];
+      const p = layout.placements[i];
+      slot.group.position.set(p.x - slot.dimension.centerX, p.yOffset, p.zOffset);
+      lineupRoot.add(slot.group);
+    }
+
+    applyEnvironment(currentEnv);
+    rebuildRuler(layout);
+    rebuildGroundLabels(loadedSlots, layout);
+    renderSlotPanel();
+    frameCamera(currentAngle);
+
+    statusPillEl.textContent = t(statusReadyKey(), { count: loadedSlots.length });
+    (window as any).__compare = {
+      ready: true,
+      ids: selectedIds,
+      env: currentEnv,
+      layout,
+      camera,
+      scene,
+      skyEnv,
+    };
+  } catch (err) {
+    console.error("Comparison model assembly failed:", err);
+    if (gen === loadGeneration) statusPillEl.textContent = t("error.loadFailedTitle");
+  } finally {
+    if (!committed) for (const group of pendingGroups) disposeGroup(group);
   }
-
-  // Clean up previous models
-  for (const old of loadedSlots) {
-    lineupRoot.remove(old.group);
-    disposeGroup(old.group);
-  }
-  loadedSlots = builtEntries;
-
-  const layout = computeLineupLayout(loadedSlots.map((s) => s.dimension));
-  currentLayout = layout;
-
-  for (let i = 0; i < loadedSlots.length; i++) {
-    const slot = loadedSlots[i];
-    const p = layout.placements[i];
-    slot.group.position.set(p.x - slot.dimension.centerX, p.yOffset, p.zOffset);
-    lineupRoot.add(slot.group);
-  }
-
-  applyEnvironment(currentEnv);
-  rebuildRuler(layout);
-  rebuildGroundLabels(loadedSlots, layout);
-  renderSlotPanel();
-  frameCamera(currentAngle);
-
-  statusPillEl.textContent = t(statusReadyKey(), { count: loadedSlots.length });
-  (window as any).__compare = {
-    ready: true,
-    ids: selectedIds,
-    env: currentEnv,
-    layout,
-    camera,
-    scene,
-    skyEnv,
-  };
 }
 
 // Bind interaction events

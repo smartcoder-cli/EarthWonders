@@ -99,3 +99,38 @@ it("loads only neighbors inside 50 km and stops after destruction", () => {
   manager.loadNearby(new THREE.Vector3());
   expect(load).toHaveBeenCalledTimes(1);
 });
+
+it("evicts least-recently-used hidden models, never evicting visible neighbors", async () => {
+  const viewer = { scene: { raw: new THREE.Scene() } } as any;
+  const manager = new LandmarkManager(viewer, {} as any, 2);
+  const add = (id: string, distance: number) => {
+    const group = new THREE.Group();
+    group.matrix.makeTranslation(distance, 0, 0);
+    const geo = new THREE.BoxGeometry();
+    const dispose = vi.spyOn(geo, "dispose");
+    group.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial()));
+    manager.landmarksRoot.add(group);
+    manager.landmarkGroups.set(id, group);
+    return {group, dispose};
+  };
+  const old = add("giza", 999_999);
+  const recent = add("wall", 999_999);
+  const visible = add("eiffel", 0);
+  // Touch the old entry to make the other distant model the eviction candidate.
+  expect(await manager.loadLandmark(WONDERS.find(w => w.id === "giza")!)).toBe(old.group);
+  manager.updateProximityVisibility(new THREE.Vector3());
+  expect(manager.landmarkGroups.has("wall")).toBe(false);
+  expect(recent.dispose).toHaveBeenCalledTimes(1);
+  expect(recent.group.parent).toBeNull();
+  expect(old.dispose).not.toHaveBeenCalled();
+  expect(visible.dispose).not.toHaveBeenCalled();
+  const neighbor = add("defense", 8_000);
+  const third = add("triomphe", 12_000);
+  manager.updateProximityVisibility(new THREE.Vector3());
+  expect(manager.landmarkGroups.size).toBe(3);
+  expect(neighbor.dispose).not.toHaveBeenCalled();
+  expect(third.dispose).not.toHaveBeenCalled();
+  expect(old.dispose).toHaveBeenCalledTimes(1);
+  manager.destroy();
+  expect(visible.dispose).toHaveBeenCalledTimes(1);
+});
