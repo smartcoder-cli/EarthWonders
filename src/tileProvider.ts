@@ -6,7 +6,7 @@
  * 2. Trip a domain-level circuit breaker after repeated 403 / TypeError (CORS) failures so we stop hammering
  *    a blocked host and avoid endless same-domain fallback & console error storms.
  * 3. Route failed or circuit-broken requests to a live-verified secondary satellite source
- *    (EOX Sentinel-2 Cloudless 2020) and finally to bundled local z=0..2 fallback tiles so the globe is never black.
+ *    (EOX Sentinel-2 Cloudless 2020) and finally to bundled local z=0..1 fallback tiles so the globe is never black.
  *
  * Performance architecture:
  * 1. Zero-overhead Pass-through:
@@ -15,7 +15,7 @@
  *    Attach an independent AbortController timeout to external tile requests, retry once on timeout/408/429/5xx
  *    (with cache: "reload" on suspected CORS/cache-poisoning TypeError), and skip retrying hard 403/404 responses.
  * 3. Cascading Failover:
- *    Primary host -> Ancestor resample (only while primary circuit is closed) -> Secondary Sentinel-2 -> Local z=0..2 tiles.
+ *    Primary host -> Ancestor resample (only while primary circuit is closed) -> Secondary Sentinel-2 -> Local z=0..1 tiles.
  */
 
 export interface TileCoords {
@@ -63,6 +63,7 @@ interface HostCircuitState {
   failures: number;
   open: boolean;
   warned: boolean;
+  retryAt?: number;
 }
 
 const hostCircuits = new Map<string, HostCircuitState>();
@@ -98,6 +99,7 @@ function recordHostHardFailure(host: string, threshold: number, reason: string):
   state.failures += 1;
   if (!state.open && state.failures >= threshold) {
     state.open = true;
+    state.retryAt = Date.now() + 30_000;
     if (!state.warned) {
       state.warned = true;
       console.warn(
@@ -106,6 +108,26 @@ function recordHostHardFailure(host: string, threshold: number, reason: string):
     }
   }
   return state.open;
+}
+
+// Reserve one real tile request per cool-down. Stay open until it succeeds.
+async function probeIfDue(host: string, url: string, request: typeof fetch, signal: AbortSignal | null | undefined, timeout: number) {
+  const state = hostCircuits.get(host);
+  if (!state?.open || Date.now() < (state.retryAt ?? Infinity)) return null;
+  state.retryAt = Infinity;
+  try {
+    const res = await fetchOnceWithTimeout(request, url, { cache: "reload" }, signal, timeout);
+    if (res.status !== 200 || isNonImageContentType(res.headers.get("content-type"))) return null;
+    const bytes = await res.arrayBuffer();
+    if (signal?.aborted || isPlaceholderTile(bytes) || isErrorPayloadText(bytes)) return null;
+    if (hostCircuits.get(host) === state) hostCircuits.delete(host);
+    return new Response(bytes, { headers: res.headers });
+  } catch {
+    if (signal?.aborted) throw createAbortError();
+    return null;
+  } finally {
+    state.retryAt = Date.now() + (signal?.aborted ? 0 : 30_000);
+  }
 }
 
 export function isTileHostCircuitOpen(host: string): boolean {
@@ -334,7 +356,11 @@ async function fetchOnceWithTimeout(
     const nextInit: RequestInit = controller
       ? { ...(init ?? {}), signal: controller.signal }
       : (init ?? {});
-    return await originalFetch(input, nextInit);
+    const response = await originalFetch(input, nextInit);
+    if (response.status !== 200 || !response.body) return response;
+    // Keep cancellation and timeout active through body download.
+    const bytes = await response.arrayBuffer();
+    return new Response(bytes, { headers: response.headers, status: response.status, statusText: response.statusText });
   } catch (err) {
     if (callerSignal?.aborted) {
       throw createAbortError();
@@ -521,9 +547,7 @@ async function fetchSecondarySatelliteTile(
   threshold: number,
 ): Promise<Response | null> {
   const secondaryHost = getHostname(SECONDARY_SATELLITE_TEMPLATE);
-  if (isTileHostCircuitOpen(secondaryHost)) {
-    return null;
-  }
+
 
   const targetZ = Math.min(coords.z, SECONDARY_SATELLITE_MAX_ZOOM);
   const scale = 2 ** (coords.z - targetZ);
@@ -532,7 +556,10 @@ async function fetchSecondarySatelliteTile(
   const secondaryUrl = getSecondaryTileUrl(targetZ, targetY, targetX);
 
   try {
-    const res = await fetchOnceWithTimeout(originalFetch, secondaryUrl, undefined, signal, timeoutMs);
+    const res = isTileHostCircuitOpen(secondaryHost)
+      ? await probeIfDue(secondaryHost, secondaryUrl, originalFetch, signal, timeoutMs)
+      : await fetchOnceWithTimeout(originalFetch, secondaryUrl, undefined, signal, timeoutMs);
+    if (!res) return null;
     if (res.status === 200 && !isNonImageContentType(res.headers.get("content-type"))) {
       recordHostSuccess(secondaryHost);
       if (targetZ === coords.z) {
@@ -676,7 +703,7 @@ async function fetchLocalFallbackTile(
 
 /**
  * Create a fetch handler with timeout control, circuit breaker, secondary satellite failover,
- * local z=0..2 tile fallback, and full-range ancestor resampling.
+ * local z=0..1 tile fallback, and full-range ancestor resampling.
  */
 export function createTileFetchHandler(
   originalFetch: typeof fetch,
@@ -711,6 +738,8 @@ export function createTileFetchHandler(
 
     // If the primary host circuit breaker is open, bypass it completely (secondary -> local fallback)
     if (isTileHostCircuitOpen(host)) {
+      const recovered = await probeIfDue(host, url, originalFetch, signal, timeoutMs);
+      if (recovered) return recovered;
       const secondaryRes = await fetchSecondarySatelliteTile(coords, originalFetch, signal, timeoutMs, circuitThreshold);
       if (secondaryRes) return secondaryRes;
 
@@ -739,7 +768,7 @@ export function createTileFetchHandler(
           const lenHeader = res.headers.get("content-length");
           const len = lenHeader ? parseInt(lenHeader, 10) : 0;
 
-          // (A) Zero-copy pass-through for normal HD satellite imagery
+          // (A) Skip placeholder checks for normal HD satellite imagery
           if (len > 3500 && !isNonImageContentType(contentType)) {
             recordHostSuccess(host);
             return res;
@@ -829,7 +858,7 @@ export function createTileFetchHandler(
       return secondaryRes;
     }
 
-    // Final safety net: bundled local z=0..2 fallback tiles (never black globe)
+    // Final safety net: bundled local z=0..1 fallback tiles (never black globe)
     const localRes = await fetchLocalFallbackTile(coords, originalFetch, signal, timeoutMs, localBaseUrl);
     if (localRes) {
       return localRes;

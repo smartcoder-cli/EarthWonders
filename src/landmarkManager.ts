@@ -11,6 +11,7 @@ export class LandmarkManager {
   public landmarkGroups: Map<string, THREE.Group> = new Map();
   private loadingLandmarks: Map<string, Promise<THREE.Group | undefined>> = new Map();
   private proximityRefPos: THREE.Vector3 | null = null;
+  private destroyed = false;
   private desiredNightMode = false;
   private wireframeWonderIds: Set<string> = new Set();
   private _tempWorldPos = new THREE.Vector3();
@@ -35,7 +36,7 @@ export class LandmarkManager {
     const promise = (async () => {
       try {
         const build = await loadLandmarkBuilder(wonder.id);
-        if (!build || !this.landmarksRoot) return undefined;
+        if (!build || this.destroyed) return undefined;
         const group = build(this.surfaceKit);
         group.name = wonder.id;
         group.userData.wonderId = wonder.id;
@@ -152,24 +153,19 @@ export class LandmarkManager {
     }
   }
 
-  public preloadBackground(): void {
-    let idx = 0;
-    const preloadNext = () => {
-      if (idx >= WONDERS.length) return;
-      const w = WONDERS[idx++];
-      if (!this.landmarkGroups.has(w.id)) {
-        void this.loadLandmark(w);
-      }
-      if (typeof window.requestIdleCallback === "function") {
-        window.requestIdleCallback(preloadNext, { timeout: 3000 });
-      } else {
-        setTimeout(preloadNext, 1000);
-      }
-    };
-    setTimeout(preloadNext, 2000);
+  public loadNearby(pivot: THREE.Vector3): void {
+    if (this.destroyed) return;
+    const matrix = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    for (const w of WONDERS) {
+      if (this.landmarkGroups.has(w.id) || this.loadingLandmarks.has(w.id)) continue;
+      this.viewer.cartographicToMatrix4([w.longitude, w.latitude, w.modelHeight ?? 0], {}, matrix);
+      if (pos.setFromMatrixPosition(matrix).distanceTo(pivot) <= 50_000) void this.loadLandmark(w);
+    }
   }
 
   public destroy(): void {
+    this.destroyed = true;
     for (const [, group] of this.landmarkGroups) {
       this.landmarksRoot.remove(group);
       group.traverse((obj) => {

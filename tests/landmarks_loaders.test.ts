@@ -93,8 +93,8 @@ describe("Dynamic Landmark Loaders", () => {
           if (!mesh.isMesh || !mesh.geometry) return;
           const idx = mesh.geometry.getIndex();
           const pos = mesh.geometry.getAttribute("position");
-          if (idx) triangles += idx.count / 3;
-          else if (pos) triangles += pos.count / 3;
+          const instances = mesh instanceof THREE.InstancedMesh ? mesh.count : 1;
+          triangles += ((idx?.count ?? pos?.count ?? 0) / 3) * instances;
         });
         expect(triangles, `${w.id} triangle count (${Math.round(triangles)}) exceeds 250k mobile budget`).toBeLessThanOrEqual(
           250_000,

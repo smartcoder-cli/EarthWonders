@@ -714,6 +714,7 @@ async function boot() {
     viewerContainer: container,
     onLandmarkArrived: (wonder, pivotPos) => {
       landmarkManager?.updateProximityVisibility(pivotPos);
+      landmarkManager?.loadNearby(pivotPos);
       hotspotManager?.setActiveWonder(wonder);
     },
   });
@@ -939,7 +940,7 @@ async function boot() {
   setStatus(t("status.loadingMaterials"));
   const kit = await loadSurfaceKit();
   landmarkManager = new LandmarkManager(current, kit);
-  landmarkManager.preloadBackground();
+
 
   // Initial tiles and materials ready; smoothly fade out cold-start loader
   const loaderEl = document.getElementById("earth-loader");
