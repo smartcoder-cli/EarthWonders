@@ -305,3 +305,14 @@ it("allows one recovery probe after cooldown and restores primary imagery", asyn
     resetTileCircuitBreakers();
   }
 });
+
+it("times out a stalled body even after receiving HTTP 200", async () => {
+  resetTileCircuitBreakers();
+  const handler = createTileFetchHandler(async (_, init) => new Response(new ReadableStream({
+    start(controller) {
+      init?.signal?.addEventListener("abort", () => controller.error(new DOMException("Abort", "AbortError")));
+    },
+  })), { timeoutMs: 20, retryCount: 0, resampleTile: async () => new ArrayBuffer(100) });
+  const result = await handler("https://server.arcgisonline.com/tile/3/1/2");
+  expect(result.headers.get("X-Earth-Wonders-Fallback")).toBe("resampled");
+});

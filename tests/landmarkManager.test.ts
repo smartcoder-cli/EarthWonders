@@ -82,3 +82,20 @@ describe("LandmarkManager Proximity Visibility & Night Sync", () => {
     manager.destroy();
   });
 });
+
+it("loads only neighbors inside 50 km and stops after destruction", () => {
+  const viewer = {
+    scene: { raw: new THREE.Scene() },
+    cartographicToMatrix4([lon, lat]: number[], _: unknown, matrix: THREE.Matrix4) {
+      const near = lon === WONDERS[0].longitude && lat === WONDERS[0].latitude;
+      matrix.makeTranslation(near ? 50000 : 50001, 0, 0);
+    },
+  };
+  const manager = new LandmarkManager(viewer as any, {} as any);
+  const load = vi.spyOn(manager, "loadLandmark").mockResolvedValue(undefined);
+  manager.loadNearby(new THREE.Vector3());
+  expect(load).toHaveBeenCalledWith(WONDERS[0]);
+  manager.destroy();
+  manager.loadNearby(new THREE.Vector3());
+  expect(load).toHaveBeenCalledTimes(1);
+});
