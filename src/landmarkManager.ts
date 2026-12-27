@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type tellux from "tellux";
 import { loadLandmarkBuilder } from "./landmarks";
+import { LandmarkResources } from "./landmarkResources";
 import type { SurfaceKit } from "./surfaces";
 import { WONDERS, type Wonder } from "./wonders";
 
@@ -12,11 +13,13 @@ export class LandmarkManager {
   private loadingLandmarks: Map<string, Promise<THREE.Group | undefined>> = new Map();
   private proximityRefPos: THREE.Vector3 | null = null;
   private destroyed = false;
+  private proximityDistance = 50_000;
+  private readonly resources = new WeakMap<THREE.Group, LandmarkResources>();
   private desiredNightMode = false;
   private wireframeWonderIds: Set<string> = new Set();
   private _tempWorldPos = new THREE.Vector3();
 
-  constructor(viewer: InstanceType<typeof tellux.Viewer>, surfaceKit: SurfaceKit) {
+  constructor(viewer: InstanceType<typeof tellux.Viewer>, surfaceKit: SurfaceKit, private readonly cacheLimit = 8) {
     this.viewer = viewer;
     this.surfaceKit = surfaceKit;
 
@@ -27,17 +30,23 @@ export class LandmarkManager {
   }
 
   public async loadLandmark(wonder: Wonder): Promise<THREE.Group | undefined> {
+    if (this.destroyed) return undefined;
     const existing = this.landmarkGroups.get(wonder.id);
-    if (existing) return existing;
+    if (existing) {
+      this.touch(wonder.id, existing);
+      return existing;
+    }
 
     const inFlight = this.loadingLandmarks.get(wonder.id);
     if (inFlight) return inFlight;
 
     const promise = (async () => {
+      let group: THREE.Group | undefined;
       try {
         const build = await loadLandmarkBuilder(wonder.id);
         if (!build || this.destroyed) return undefined;
-        const group = build(this.surfaceKit);
+        group = build(this.surfaceKit);
+        this.resources.set(group, new LandmarkResources(group, this.surfaceKit));
         group.name = wonder.id;
         group.userData.wonderId = wonder.id;
         group.matrixAutoUpdate = false;
@@ -60,8 +69,10 @@ export class LandmarkManager {
         if (this.wireframeWonderIds.has(wonder.id)) {
           this.setWireframe(wonder.id, true);
         }
+        this.trimCache(wonder.id);
         return group;
       } catch (err) {
+        if (group) this.release(wonder.id, group);
         console.error(`加载地标 ${wonder.nameZh} 失败:`, err);
         return undefined;
       } finally {
@@ -83,12 +94,15 @@ export class LandmarkManager {
    */
   public updateProximityVisibility(referencePos: THREE.Vector3 | null, maxDistanceMeters = 50_000): void {
     this.proximityRefPos = referencePos ? referencePos.clone() : null;
-    for (const [, group] of this.landmarkGroups) {
+    this.proximityDistance = maxDistanceMeters;
+    for (const [id, group] of [...this.landmarkGroups]) {
       this.applyGroupProximity(group, maxDistanceMeters);
+      if (group.visible) this.touch(id, group);
     }
+    this.trimCache();
   }
 
-  private applyGroupProximity(group: THREE.Group, maxDistanceMeters = 50_000): void {
+  private applyGroupProximity(group: THREE.Group, maxDistanceMeters = this.proximityDistance): void {
     // Hide all high-detail 3D landmarks and night lights in space view (no focused landmark) to avoid WebGL shader overload or context loss from 39 models and dozens of PointLights
     if (!this.proximityRefPos) {
       group.visible = false;
@@ -127,6 +141,7 @@ export class LandmarkManager {
     if (typeof grp.userData?.setNightMode === "function") {
       grp.userData.setNightMode(enabled);
       grp.userData.__nightModeState = enabled;
+      this.resources.get(grp)?.capture();
     }
   }
 
@@ -164,22 +179,32 @@ export class LandmarkManager {
     }
   }
 
+  private touch(id: string, group: THREE.Group): void {
+    this.landmarkGroups.delete(id);
+    this.landmarkGroups.set(id, group);
+  }
+
+  /** Soft total limit: visible nearby models are never evicted. */
+  private trimCache(protectedId?: string): void {
+    const limit = Math.max(1, this.cacheLimit);
+    for (const [id, group] of this.landmarkGroups) {
+      if (this.landmarkGroups.size <= limit) break;
+      if (group.visible || id === protectedId) continue;
+      this.release(id, group);
+    }
+  }
+
+  private release(id: string, group: THREE.Group): void {
+    this.landmarksRoot.remove(group);
+    const owned = this.resources.get(group) ?? new LandmarkResources(group, this.surfaceKit);
+    owned.dispose();
+    this.resources.delete(group);
+    this.landmarkGroups.delete(id);
+  }
+
   public destroy(): void {
     this.destroyed = true;
-    for (const [, group] of this.landmarkGroups) {
-      this.landmarksRoot.remove(group);
-      group.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.isMesh) {
-          mesh.geometry?.dispose();
-          if (Array.isArray(mesh.material)) {
-            mesh.material.forEach((m) => m.dispose());
-          } else {
-            mesh.material?.dispose();
-          }
-        }
-      });
-    }
+    for (const [id, group] of this.landmarkGroups) this.release(id, group);
     this.landmarkGroups.clear();
     this.loadingLandmarks.clear();
     if (this.landmarksRoot.parent) {

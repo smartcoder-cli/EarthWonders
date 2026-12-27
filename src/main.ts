@@ -352,6 +352,8 @@ async function visit(wonder: Wonder, initialPreset?: SolarPreset) {
 
   solarController?.setWonder(wonder, initialPreset);
 
+  atmosphereManager?.setWonder(null);
+
   // Narrow neighbor visibility before flying so only the target and landmarks/lights within 50 km are active
   if (landmarkManager) {
     try {
@@ -401,6 +403,7 @@ async function flyToSpace() {
     landmarkManager?.setWireframe(prevWonderId, false);
   }
   appState.resetToSpace();
+  atmosphereManager?.setWonder(null);
   landmarkManager?.updateProximityVisibility(null);
   landmarkManager?.setAllNightMode(false);
   landmarkOrbitManager?.deactivate();
@@ -414,7 +417,6 @@ async function flyToSpace() {
   if (btnSpace) {
     btnSpace.disabled = false;
   }
-  atmosphereManager?.setWonder(null);
   atmosphereManager?.setNightMode(false);
   updateUrl(null);
   solarController?.setWonder(null);
@@ -730,7 +732,11 @@ async function boot() {
       appState.syncTourStep(w);
       hotspotManager?.setActiveWonder(null);
       landmarkOrbitManager?.deactivate();
+      atmosphereManager?.setWonder(null);
       if (landmarkManager) {
+        const target = new THREE.Matrix4();
+        current.cartographicToMatrix4([w.longitude, w.latitude, w.lookHeight ?? 24], {}, target);
+        landmarkManager.updateProximityVisibility(new THREE.Vector3().setFromMatrixPosition(target));
         void landmarkManager.loadLandmark(w);
       }
       detailPanel.showDetail(w, renderList);
@@ -939,7 +945,7 @@ async function boot() {
   // Load landmark material system and initialize LandmarkManager
   setStatus(t("status.loadingMaterials"));
   const kit = await loadSurfaceKit();
-  landmarkManager = new LandmarkManager(current, kit);
+  landmarkManager = new LandmarkManager(current, kit, window.matchMedia('(pointer: coarse)').matches ? 4 : 8);
 
 
   // Initial tiles and materials ready; smoothly fade out cold-start loader

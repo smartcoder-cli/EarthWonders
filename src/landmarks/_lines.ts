@@ -163,6 +163,13 @@ const LANDMARK_LINE_PALETTES: Record<string, LandmarkLinePalette> = {
 
 const _lineMaterialCache = new Map<string, THREE.LineBasicMaterial>();
 
+export function isSharedLineMaterial(material: THREE.Material): boolean {
+  for (const cached of _lineMaterialCache.values()) {
+    if (cached === material) return true;
+  }
+  return false;
+}
+
 function getLineMaterial(color: number, opacity: number): THREE.LineBasicMaterial {
   const key = `${color}_${opacity}`;
   let mat = _lineMaterialCache.get(key);
