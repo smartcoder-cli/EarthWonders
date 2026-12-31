@@ -1,3 +1,5 @@
+import { mountPerformancePanel } from "./performancePanel";
+import { RenderBudget } from "./renderBudget";
 import * as THREE from "three";
 import tellux from "tellux";
 import { AtmosphereManager } from "./atmosphereEffects";
@@ -116,6 +118,16 @@ function setStatus(text: string) {
 // Core application state
 let viewer: InstanceType<typeof tellux.Viewer> | null = null;
 let isWebGLContextLost = false;
+const renderBudget = new RenderBudget();
+const renderParams = new URLSearchParams(location.search);
+const adaptive = renderParams.get("adaptive") === "1";
+const diagnostics = renderParams.get("perf") === "1";
+let perfPanel: ReturnType<typeof mountPerformancePanel> | undefined;
+let losses = 0;
+let restores = 0;
+let savedRatio = 1;
+const ratioLimit = () => Math.min(window.devicePixelRatio || 1,
+  adaptive && window.matchMedia("(pointer: coarse)").matches ? 1.5 : 2);
 const appState = new ExplorationState();
 let zenToastTimeout: number | undefined;
 
@@ -480,7 +492,12 @@ function bindViewerEvents(current: InstanceType<typeof tellux.Viewer>) {
       "webglcontextlost",
       (event) => {
         event.preventDefault();
+        if (isWebGLContextLost) return;
+        savedRatio = current.renderer.resolutionScale;
         isWebGLContextLost = true;
+        losses++;
+        perfPanel?.context(losses, restores);
+        renderBudget.reset();
         droneOrbitController?.stop();
         solarController?.stopTimelapse();
         setStatus(t("status.contextLost"));
@@ -490,11 +507,15 @@ function bindViewerEvents(current: InstanceType<typeof tellux.Viewer>) {
     canvasEl.addEventListener(
       "webglcontextrestored",
       () => {
+        if (!isWebGLContextLost) return;
         isWebGLContextLost = false;
+        restores++;
+        perfPanel?.context(losses, restores);
+        renderBudget.reset();
         try {
-          current.renderer.raw.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-        } catch {
-          // ignore
+          current.renderer.resolutionScale = Math.min(savedRatio, ratioLimit());
+        } catch (err) {
+          console.warn("Viewer resize after WebGL restoration failed", err);
         }
         landmarkManager?.updateProximityVisibility(appState.activePivotPos);
         triggerTilesetRecovery(getSurfaceTileset(current));
@@ -706,6 +727,7 @@ async function boot() {
 
   for (const wonder of WONDERS) addMarker(current, wonder);
   landmarkMarkerList = initLandmarkMarkers(current, WONDERS);
+  if (diagnostics) perfPanel = mountPerformancePanel();
   bindViewerEvents(current);
 
   // Initialize flight and tour subsystem
@@ -945,7 +967,8 @@ async function boot() {
   // Load landmark material system and initialize LandmarkManager
   setStatus(t("status.loadingMaterials"));
   const kit = await loadSurfaceKit();
-  landmarkManager = new LandmarkManager(current, kit, window.matchMedia('(pointer: coarse)').matches ? 4 : 8);
+  const cacheLimit = window.matchMedia('(pointer: coarse)').matches ? 4 : 8;
+  landmarkManager = new LandmarkManager(current, kit, cacheLimit);
 
 
   // Initial tiles and materials ready; smoothly fade out cold-start loader
@@ -1112,7 +1135,14 @@ async function boot() {
     });
   });
 
-  window.addEventListener("pagehide", () => {
+  let frameId = 0;
+  const resetBudget = () => renderBudget.reset();
+  document.addEventListener("visibilitychange", resetBudget);
+  window.addEventListener("pagehide", (event) => {
+    if (event.persisted) return;
+    cancelAnimationFrame(frameId);
+    perfPanel?.dispose();
+    document.removeEventListener("visibilitychange", resetBudget);
     solarController?.dispose();
     atmosphereManager?.dispose();
     landmarkOrbitManager?.destroy();
@@ -1151,7 +1181,7 @@ async function boot() {
   // Start high-frame-rate continuous render loop
   let lastFrameTime = performance.now();
   const renderLoop = (now: number) => {
-    const dt = (now - lastFrameTime) / 1000;
+    const dt = Math.max(0, Math.min(0.1, (now - lastFrameTime) / 1000));
     lastFrameTime = now;
 
     if (!isWebGLContextLost) {
@@ -1206,14 +1236,33 @@ async function boot() {
         hotspotManager?.update(rightOcclusionWidth);
         landmarkManager?.updateAnimations(dt);
         atmosphereManager?.update(dt);
+        if ((adaptive || diagnostics) && !document.hidden) {
+          const renderer = current.renderer;
+          const next = renderBudget.sample(now, renderer.resolutionScale, ratioLimit());
+          if (next !== undefined) {
+            if (adaptive && next !== renderer.resolutionScale) renderer.resolutionScale = next;
+            if (diagnostics) {
+              const info = renderer.raw.info;
+              const sample = {
+                frameMs: renderBudget.frameMs, cacheLimit,
+                fps: renderBudget.fps, ratio: renderer.resolutionScale, adaptive,
+                geometries: info.memory.geometries, textures: info.memory.textures,
+                models: landmarkManager?.landmarkGroups.size ?? 0, lastLoad: landmarkManager?.lastLoad,
+                losses, restores, renderFrame: "frame" in info.render ? info.render.frame : undefined,
+              };
+              container.dataset.perf = JSON.stringify(sample);
+              perfPanel?.update(sample);
+            }
+          }
+        }
       } catch (err) {
         console.warn("renderLoop recovered from error:", err);
       }
     }
 
-    requestAnimationFrame(renderLoop);
+    frameId = requestAnimationFrame(renderLoop);
   };
-  requestAnimationFrame(renderLoop);
+  frameId = requestAnimationFrame(renderLoop);
 
   if (!flightController.isFlying && !tourManager.isTouring && appState.selectedId === null) {
     setStatus(t("status.ready"));

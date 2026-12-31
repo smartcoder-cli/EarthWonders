@@ -13,6 +13,7 @@ export class LandmarkManager {
   private loadingLandmarks: Map<string, Promise<THREE.Group | undefined>> = new Map();
   private proximityRefPos: THREE.Vector3 | null = null;
   private destroyed = false;
+  lastLoad: { id: string; ms: number } | undefined;
   private proximityDistance = 50_000;
   private readonly resources = new WeakMap<THREE.Group, LandmarkResources>();
   private desiredNightMode = false;
@@ -40,6 +41,7 @@ export class LandmarkManager {
     const inFlight = this.loadingLandmarks.get(wonder.id);
     if (inFlight) return inFlight;
 
+    const started = performance.now();
     const promise = (async () => {
       let group: THREE.Group | undefined;
       try {
@@ -70,6 +72,7 @@ export class LandmarkManager {
           this.setWireframe(wonder.id, true);
         }
         this.trimCache(wonder.id);
+        this.lastLoad = { id: wonder.id, ms: Math.round(performance.now() - started) };
         return group;
       } catch (err) {
         if (group) this.release(wonder.id, group);
