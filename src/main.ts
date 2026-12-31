@@ -1,3 +1,4 @@
+import { mountPerformancePanel } from "./performancePanel";
 import { RenderBudget } from "./renderBudget";
 import * as THREE from "three";
 import tellux from "tellux";
@@ -121,6 +122,7 @@ const renderBudget = new RenderBudget();
 const renderParams = new URLSearchParams(location.search);
 const adaptive = renderParams.get("adaptive") === "1";
 const diagnostics = renderParams.get("perf") === "1";
+let perfPanel: ReturnType<typeof mountPerformancePanel> | undefined;
 let losses = 0;
 let restores = 0;
 let savedRatio = 1;
@@ -494,6 +496,7 @@ function bindViewerEvents(current: InstanceType<typeof tellux.Viewer>) {
         savedRatio = current.renderer.resolutionScale;
         isWebGLContextLost = true;
         losses++;
+        perfPanel?.context(losses, restores);
         renderBudget.reset();
         droneOrbitController?.stop();
         solarController?.stopTimelapse();
@@ -507,6 +510,7 @@ function bindViewerEvents(current: InstanceType<typeof tellux.Viewer>) {
         if (!isWebGLContextLost) return;
         isWebGLContextLost = false;
         restores++;
+        perfPanel?.context(losses, restores);
         renderBudget.reset();
         try {
           current.renderer.resolutionScale = Math.min(savedRatio, ratioLimit());
@@ -723,6 +727,7 @@ async function boot() {
 
   for (const wonder of WONDERS) addMarker(current, wonder);
   landmarkMarkerList = initLandmarkMarkers(current, WONDERS);
+  if (diagnostics) perfPanel = mountPerformancePanel();
   bindViewerEvents(current);
 
   // Initialize flight and tour subsystem
@@ -962,7 +967,8 @@ async function boot() {
   // Load landmark material system and initialize LandmarkManager
   setStatus(t("status.loadingMaterials"));
   const kit = await loadSurfaceKit();
-  landmarkManager = new LandmarkManager(current, kit, window.matchMedia('(pointer: coarse)').matches ? 4 : 8);
+  const cacheLimit = window.matchMedia('(pointer: coarse)').matches ? 4 : 8;
+  landmarkManager = new LandmarkManager(current, kit, cacheLimit);
 
 
   // Initial tiles and materials ready; smoothly fade out cold-start loader
@@ -1135,6 +1141,7 @@ async function boot() {
   window.addEventListener("pagehide", (event) => {
     if (event.persisted) return;
     cancelAnimationFrame(frameId);
+    perfPanel?.dispose();
     document.removeEventListener("visibilitychange", resetBudget);
     solarController?.dispose();
     atmosphereManager?.dispose();
@@ -1236,12 +1243,15 @@ async function boot() {
             if (adaptive && next !== renderer.resolutionScale) renderer.resolutionScale = next;
             if (diagnostics) {
               const info = renderer.raw.info;
-              container.dataset.perf = JSON.stringify({
+              const sample = {
+                frameMs: renderBudget.frameMs, cacheLimit,
                 fps: renderBudget.fps, ratio: renderer.resolutionScale, adaptive,
                 geometries: info.memory.geometries, textures: info.memory.textures,
-                models: landmarkManager?.landmarkGroups.size, lastLoad: landmarkManager?.lastLoad,
+                models: landmarkManager?.landmarkGroups.size ?? 0, lastLoad: landmarkManager?.lastLoad,
                 losses, restores, renderFrame: "frame" in info.render ? info.render.frame : undefined,
-              });
+              };
+              container.dataset.perf = JSON.stringify(sample);
+              perfPanel?.update(sample);
             }
           }
         }

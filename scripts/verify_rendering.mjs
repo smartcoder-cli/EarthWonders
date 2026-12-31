@@ -25,7 +25,15 @@ try {
   await page.goto(origin + "?lang=en&perf=1&adaptive=1", { waitUntil: "domcontentloaded" });
   await page.waitForSelector("#viewer[data-perf]");
   const metrics = () => page.$eval("#viewer", el => JSON.parse(el.dataset.perf));
-  console.log("Globe", await metrics());
+  const first = await metrics();
+  console.log("Globe", first);
+  await page.waitForFunction(frame => {
+    const p = JSON.parse(document.querySelector("#viewer").dataset.perf);
+    return p.renderFrame > frame && p.frameMs > 0 &&
+      document.querySelector("#render-perf strong")?.textContent === p.fps + " FPS" &&
+      document.querySelector("#render-perf dd")?.textContent === p.frameMs.toFixed(1) + " ms";
+  }, {}, first.renderFrame);
+  assert.equal(await page.$eval("#render-perf", el => el.open), true);
   for (const id of ["giza", "burj"]) {
     await page.click('#wonder-list [data-id="' + id + '"]');
     await page.waitForFunction(target => {
@@ -66,11 +74,31 @@ try {
   });
   const restored = await metrics();
   console.log("Restored", restored);
+  assert.equal(await page.$eval("#render-perf dd:last-child", el => el.textContent), "1 / 1");
   await page.waitForFunction(frame => window.__viewer.renderer.raw.info.render.frame > frame,
     {}, restored.renderFrame);
   await page.click("#btn-space");
   await page.waitForFunction(() => !new URL(location.href).searchParams.has("id") &&
     !document.querySelector("#btn-space").disabled);
+  await page.setViewport({ width: 375, height: 667, deviceScaleFactor: 1 });
+  await page.goto(origin + "?perf=1&lang=zh-CN", { waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#viewer[data-perf]");
+  assert.equal((await metrics()).adaptive, false);
+  assert.equal(await page.$eval("#render-perf", el => el.open), false);
+  await page.click("#render-perf summary");
+  assert.ok(await page.$eval("#render-perf", panel => {
+    const rect = panel.getBoundingClientRect();
+    return panel.open && panel.textContent.includes("平均帧间隔") &&
+      rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight &&
+      panel.scrollWidth <= panel.clientWidth;
+  }));
+  await page.click("#render-perf summary");
+  assert.equal(await page.$eval("#render-perf", el => el.open), false);
+  await page.goto(origin, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#viewer canvas");
+  await page.waitForSelector("#earth-loader", { hidden: true });
+  assert.equal(await page.$("#render-perf, #viewer[data-perf]"), null);
+  console.log("Desktop refresh, mobile layout, toggle and default-off checks passed");
   assert.deepEqual(errors, []);
   console.log("Rendering smoke passed");
 } finally {

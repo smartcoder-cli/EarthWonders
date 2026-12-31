@@ -16,6 +16,7 @@ it("reduces only after two slow windows and recovers after four fast ones", () =
   const { budget, run } = frames();
   expect(run(40, 50)).toBe(2);
   expect(budget.fps).toBe(20);
+  expect(budget.frameMs).toBe(50);
   expect(run(40, 50)).toBe(1.75);
   expect(run(375, 16, 1.75)).toBe(1.75);
   expect(run(125, 16, 1.75)).toBe(2);
@@ -28,6 +29,7 @@ it("ignores background gaps and clears history on context loss", () => {
   expect(run(40, 50)).toBe(2);
   budget.reset();
   expect(budget.fps).toBe(0);
+  expect(budget.frameMs).toBe(0);
   expect(run(41, 50)).toBe(2);
 });
 

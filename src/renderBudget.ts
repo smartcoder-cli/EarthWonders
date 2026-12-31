@@ -6,10 +6,11 @@ export class RenderBudget {
   private slow = 0;
   private fast = 0;
   fps = 0;
+  frameMs = 0;
 
   reset() {
     this.last = undefined;
-    this.slow = this.fast = this.frames = this.fps = 0;
+    this.slow = this.fast = this.frames = this.fps = this.frameMs = 0;
   }
 
   sample(now: number, ratio: number, ceiling: number): number | undefined {
@@ -22,6 +23,7 @@ export class RenderBudget {
     this.frames++;
     const elapsed = now - this.start;
     if (elapsed < 2000) return;
+    this.frameMs = elapsed / this.frames;
     this.fps = Math.round(this.frames * 1000 / elapsed);
     this.frames = 0;
     this.start = now;
