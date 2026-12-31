@@ -3,7 +3,7 @@ import puppeteer from "puppeteer-core";
 import { preview } from "vite";
 import { resolveChromeExecutable } from "./_chrome.mjs";
 
-const server = await preview({ preview: { host: "127.0.0.1", port: 4185, open: false } });
+const server = await preview({ preview: { host: "127.0.0.1", port: 0, open: false } });
 let browser;
 try {
   browser = await puppeteer.launch({
@@ -38,8 +38,12 @@ try {
     }, {}, id);
     console.log(id, await metrics());
   }
+  // Start from noon so the toggle also works when Dubai is already dark.
+  await page.click("#btn-solar-noon");
+  await page.waitForFunction(() => new URL(location.href).searchParams.get("time") === "noon");
   await page.click("#btn-nightmode");
   await page.waitForFunction(() => new URL(location.href).searchParams.get("time") === "night");
+  console.log("Night mode active");
   await page.evaluate(async () => {
     const canvas = window.__viewer.renderer.raw.domElement;
     const gl = canvas.getContext("webgl2");
