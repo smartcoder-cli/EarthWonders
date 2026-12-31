@@ -21,3 +21,8 @@ jobs:
       - run: npm ci
       - run: npm run test
       - run: npm run build
+      - name: Exercise landmark navigation and WebGL recovery
+        run: npm run test:render
+        timeout-minutes: 8
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
